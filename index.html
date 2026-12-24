@@ -1,0 +1,94 @@
+﻿<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Product API monitor</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f2f5f7;color:#182c40;font:16px/1.5 system-ui;margin:5vh auto;padding:0 4%;max-width:1100px}
+h1{letter-spacing:-1px;margin:8px 0}small{font-weight:700;letter-spacing:1px;color:#08675d}
+section,article{background:white;border:1px solid #dae3eb;border-radius:14px;padding:20px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:20px 0}
+strong{font-size:32px;display:block;font-variant-numeric:tabular-nums}
+button{font:inherit;border:none;padding:10px 16px;border-radius:8px;margin:4px;background:#135b53;color:white;cursor:pointer}
+button:hover{filter:brightness(1.2)}button:disabled{opacity:.5}
+#slow{background:#85500b}#error,.bad i{background:#b53047}
+table{width:100%;text-align:left;white-space:nowrap;font:14px monospace}
+td,th{padding:9px;border-bottom:1px solid #edf1f5}
+i{display:inline-block;background:#14877e;height:10px;border-radius:3px}
+.bad{color:#b53047}
+section{overflow:auto}p{color:#486077}
+</style>
+<small id="state">CONNECTING</small>
+<h1>Product API monitor</h1>
+<div id="links" hidden><a href="http://127.0.0.1:3001/d/products/products" target="_blank">Grafana metrics</a> | <a href="http://127.0.0.1:16686" target="_blank">Jaeger traces</a> | Select a request ID to open its trace after export.</div>
+<p><code>GET /api/products</code> · Each button sends 10 requests, 200 ms apart.</p>
+<nav>
+<button id="normal">Normal · 50 ms</button>
+<button id="slow">Slow · 1,500 ms</button>
+<button id="error">Failure · HTTP 500</button>
+</nav>
+<main>
+<article>Completed<strong id="count">—</strong></article>
+<article>Requests / sec<strong id="rate">—</strong></article>
+<article>5xx error rate<strong id="errors">—</strong></article>
+<article>p95 latency<strong id="p95">—</strong></article>
+<article>In flight now<strong id="active">—</strong></article>
+</main>
+<section>
+<b>Latest completed requests</b>
+<table>
+<thead><tr><th>Time</th><th>Request ID</th><th>Scenario</th><th>Status</th><th>Latency</th><th style="width:32%">0 – 2,000 ms</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</section>
+<p>Metrics cover the last 30 seconds. Requests per second equals completions divided by 30. The p95 is the duration at or below which at least 95% of requests finished. In-flight requests are still waiting for a response.</p>
+<script>
+const el = id => document.getElementById(id);
+const buttons = document.querySelectorAll('button');
+for (const button of buttons) button.onclick = async () => {
+  buttons.forEach(b => b.disabled = true);
+  try {
+    await Promise.all(Array.from({length:10}, async (_, i) => {
+      await new Promise(resolve => setTimeout(resolve, i * 200));
+      const response = await fetch('/api/products?mode=' + button.id);
+      await response.json();
+    }));
+  } finally {
+    buttons.forEach(b => b.disabled = false);
+  }
+};
+async function refresh() {
+  try {
+    const m = await (await fetch('/metrics')).json();
+    el('state').textContent = '● LIVE   /   LAST 30 SECONDS';
+    el('links').hidden = !m.instrumented;
+    document.querySelector('h1').textContent = m.instrumented ? 'Product API / OpenTelemetry' : 'Product API / Local monitoring';
+    el('count').textContent = m.count;
+    el('rate').textContent = (m.count / 30).toFixed(2);
+    el('errors').textContent = m.count ? (100*m.errors/m.count).toFixed(1)+'%' : '—';
+    el('p95').textContent = m.count ? m.p95+' ms' : '—';
+    el('active').textContent = m.active;
+    el('rows').replaceChildren();
+    for (const e of m.recent) {
+      const row = el('rows').insertRow();
+      if (e.status >= 500) row.className = 'bad';
+      for (const v of [new Date(e.time).toLocaleTimeString(), e.id.slice(0,8), e.mode, e.status, e.ms+' ms']) row.insertCell().textContent = v;
+      if (e.traceId) {
+        const link = document.createElement('a');
+        link.href = 'http://127.0.0.1:16686/trace/' + e.traceId;
+        link.target = '_blank';
+        link.textContent = row.cells[1].textContent;
+        row.cells[1].replaceChildren(link);
+      }
+      const bar = document.createElement('i');
+      bar.style.width = Math.min(100,e.ms/20)+'%';
+      row.insertCell().append(bar);
+    }
+    if (!m.count) el('rows').insertRow().insertCell().textContent = 'Waiting for traffic';
+  } catch { el('state').textContent = 'OFFLINE · VALUES MAY BE STALE'; }
+  setTimeout(refresh, 300);
+}
+refresh();
+</script>
+</html>
